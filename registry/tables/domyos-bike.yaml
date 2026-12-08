@@ -4,7 +4,7 @@ reader: notify
 version: 1
 status: draft
 provenance: >
-  Written from domyos-bike.spec.md (facts learned from studying QZ, written down in a separate session;
+  Written from docs/apps/openfitnessprotocol/registry/tables/domyos-bike.spec.md (TD repo) (facts learned from studying QZ, written down in a separate session;
   this table was written without seeing QZ's code). Not yet checked on a bike. A Domyos bike that
   advertises FTMS is read by std-ftms-bike.
 verified_on:

@@ -409,6 +409,7 @@ language in the [design document](docs/design.md#the-table-language).
 - [Adding OFP to an app](docs/integrating.md): the four hooks, two worked examples, and a prompt for an assistant.
 - [Capture format](docs/capture-format.md): the file a recording is saved in.
 - [`crates/ofp-ffi`](crates/ofp-ffi/src/lib.rs): the five functions an app calls.
+- Maintainer notes (releasing, going public, device surveys): `docs/apps/openfitnessprotocol/` in the TD workspace repo (trainerday/td).
 
 ## Thanks
 

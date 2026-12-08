@@ -4,7 +4,7 @@ reader: notify
 version: 1
 status: draft
 provenance: >
-  Written from iconsole-bike.spec.md (facts learned from studying QZ, written down in a separate session;
+  Written from docs/apps/openfitnessprotocol/registry/tables/iconsole-bike.spec.md (TD repo) (facts learned from studying QZ, written down in a separate session;
   this table was written without seeing QZ's code). The console's default variant (address 01 01); consoles on the FFF0 service and the other names in the spec are not covered. Not yet checked on a bike.
 verified_on:
   - not verified on a bike yet

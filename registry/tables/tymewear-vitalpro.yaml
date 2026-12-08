@@ -8,7 +8,7 @@ version: 2
 status: experimental
 
 provenance: >
-  Facts in tymewear-vitalpro.spec.md, which were learned from studying the open-source readers
+  Facts in docs/apps/openfitnessprotocol/registry/tables/tymewear-vitalpro.spec.md (TD repo), which were learned from studying the open-source readers
   k-breathe and Tyme4All (MIT). This table was written from that description only, not from their
   code. The maker has published no specification. Version 2: the meaning of bytes 5-8 and 13-14 comes
   from the first owner's own recording of a sensor (rate checked against the time between breath

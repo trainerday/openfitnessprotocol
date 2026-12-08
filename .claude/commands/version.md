@@ -1,7 +1,7 @@
 Release a new version of OFP Studio (the Mac app and the Windows installer), with its notes, the downloads on
 openfitnessprotocol.org and the GitHub release.
 
-**The runbook is [docs/releasing.md](../../docs/releasing.md). Read it before running this.** The work is done by
+**The runbook is `docs/apps/openfitnessprotocol/releasing.md` in the TD workspace repo (trainerday/td). Read it before running this.** The work is done by
 `scripts/release.sh`; this command decides the version, checks the notes, runs it, and checks the result.
 
 ## Input
@@ -38,7 +38,7 @@ commit it (`docs: notes for <version>`) before going on. The script turns `## Ne
 ## 4. Release
 
 ```sh
-[ -f .release.env ] && . ./.release.env     # the maintainers' settings (git-ignored): see docs/releasing.md
+[ -f .release.env ] && . ./.release.env     # the maintainers' settings (git-ignored): see docs/apps/openfitnessprotocol/releasing.md in the TD repo
 scripts/release.sh <version>                # prepare, mac, windows (when OFP_WINDOWS_SSH is set), publish
 ```
 
