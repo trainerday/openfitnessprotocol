@@ -4,7 +4,7 @@ reader: notify
 version: 1
 status: draft
 provenance: >
-  Written from docs/apps/openfitnessprotocol/registry/tables/schwinn-nautilus-bike.spec.md (TD repo) (facts learned from studying QZ, written down in a separate
+  Written from docs/apps/openfitnessprotocol/README.md (TD repo) (facts learned from studying QZ, written down in a separate
   session; this table was written without seeing QZ's code). Nautilus bikes on the first of their three
   services only; the Schwinn 170/270 is not covered (its cadence is not in a form a table can read). Not
   yet checked on a bike.

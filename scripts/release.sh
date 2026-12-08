@@ -1,6 +1,6 @@
 #!/bin/sh
 # Releases OFP Studio: version, builds, downloads, the site, the GitHub release. The runbook is
-# docs/apps/openfitnessprotocol/releasing.md in the TD repo; the /version command walks through it.
+# docs/apps/openfitnessprotocol/README.md in the TD repo; the /version command walks through it.
 #
 #   scripts/release.sh <x.y.z>            everything below, in order
 #   scripts/release.sh prepare <x.y.z>    checks, version, CHANGELOG heading, tests, commit + tag, push

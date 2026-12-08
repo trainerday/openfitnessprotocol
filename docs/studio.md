@@ -38,7 +38,7 @@ Connect API key from the environment (the names are in the script); without them
 asks for Bluetooth under the app's own name the first time.
 
 Releases (Mac and Windows) are downloaded from https://openfitnessprotocol.org/download; how one is made:
-`docs/apps/openfitnessprotocol/releasing.md` in the TD repo. The Studio shows its version in the header and, once per start, checks
+`docs/apps/openfitnessprotocol/README.md` in the TD repo. The Studio shows its version in the header and, once per start, checks
 `openfitnessprotocol.org/download/latest.json`: when a newer version exists, a banner offers it (nothing is
 installed by itself). `?updates=<url>` on the page points that check elsewhere, for testing the banner.
 

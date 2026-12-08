@@ -1,4 +1,4 @@
-# Built from docs/apps/openfitnessprotocol/registry/tables/tymewear-vitalpro.spec.md (TD repo), not captured from a sensor: they check this table's
+# Built from docs/apps/openfitnessprotocol/README.md (TD repo), not captured from a sensor: they check this table's
 # arithmetic, not the protocol.
 - name: one breath at 35.0 br/min, raw tidal volume 180 (the sensor's own VE, 63, in bytes 13-14)
   device_name: TYME-1A2B

@@ -4,7 +4,7 @@ reader: notify
 version: 1
 status: draft
 provenance: >
-  Written from docs/apps/openfitnessprotocol/registry/tables/xcx-bike.spec.md (TD repo) (facts learned from studying QZ, written down in a separate session;
+  Written from docs/apps/openfitnessprotocol/README.md (TD repo) (facts learned from studying QZ, written down in a separate session;
   this table was written without seeing QZ's code). Not yet checked on a bike.
 verified_on:
   - not verified on a bike yet
