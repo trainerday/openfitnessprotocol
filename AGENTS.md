@@ -52,12 +52,8 @@ for AI assistants, and it is the first thing a reviewer looks at.
 | **Plugin** | **Code** for one device that no table can read | The owner's own install, loaded from a URL. Never in this repository | Nobody: it is marked unreviewed, and the rider approves it |
 | **Core** | The readers and the engine every app embeds | This repository (`crates/`) | A maintainer, after an accepted issue, with a full code review |
 
-**Plugins are designed and not built yet** (`docs/design.md`, "Your own plugins, by URL"). When they
-exist, a plugin runs in a sandbox whose whole outside world is: receive a packet from its own device,
-write to its own device (a permission the rider has to grant), set a timer, give out a field, write a log
-line. **No files, no network, nothing about the rider, the app or the machine**, with memory and time
-capped. That boundary is not negotiable: a change that gives a plugin, or a table, a way to reach outside
-it is refused, whoever asks.
+**Plugins are designed and not built yet** (`docs/design.md`, "Your own plugins, by URL"). They will
+run in a sandbox with the same boundary as a table (see "The boundary" below).
 
 So for a device that does not fit a table, the order is: a table if at all possible; a plugin on your own
 install once plugins exist; and a request to the core when the same need shows up for more than one device.
@@ -98,19 +94,17 @@ closed with a pointer to this section; the "scope" check on the pull request say
 
 ## What a table may contain
 
-- **Data only**: which packets it matches, conditions, byte positions, masks and arithmetic. No
-  code, no loops.
-- **Only what the device sends openly.** Nothing that defeats authentication, encryption or
-  pairing. A table cannot perform a handshake.
+- **Data only**: which packets it matches, conditions, byte positions, masks and arithmetic, within
+  the boundary below.
 - **Your own work.** It comes from your own captures or the maker's public documentation. What the
   bytes mean may be learned anywhere; nothing is copied from projects under incompatible licenses
   (for example GPL): no code, comments, names or structure.
 - `provenance` says where the knowledge comes from; `verified_on` names the device and firmware.
 
-## What a table may never do
+## The boundary: what a table or plugin may never do
 
-A table turns bytes into fields, and that is all it can do. This is the boundary, and it is not widened
-for any device or any contributor (`SECURITY.md`, "The boundary"):
+A table turns bytes into fields, and that is all it can do. This boundary is not widened for any device
+or any contributor (`SECURITY.md`, "The boundary"):
 
 - **No code**, in any form: no scripts, no expressions that call anything, no loops.
 - **Nothing outside the packet it was handed**: no files, no network, no other device, nothing about the
@@ -119,12 +113,18 @@ for any device or any contributor (`SECURITY.md`, "The boundary"):
   starts sending (`start`, once after connecting) or answers (`poll`, repeated, at least 200 ms apart).
   Exactly the bytes in the table, never computed or built from anything the device sends, never to a
   control point (FTMS, Cycling Power, Speed and Cadence, Wahoo, Tacx, Elite), at most 16 frames of 64
-  bytes. **No locks**: nothing that answers a challenge, unlocks, pairs with a secret or decrypts. A device
-  that needs one stays out (decided 2026-11-20: Echelon, Kinetic and Peloton are not added).
+  bytes.
+- **No locks**: only what the device sends openly. Nothing that answers a challenge, unlocks, pairs with
+  a secret or decrypts; a table cannot perform a handshake. A device that needs one stays out of the
+  registry (so Echelon, Kinetic and Peloton are not added), and so does a spec that describes how.
 - **No unbounded work**: the arithmetic is capped in depth and size, a layout has at most 32 parts, a
   repeating part at most 16 elements, and the check refuses a table that goes past the cap.
 - **Nothing kept but a counter**: a `rate` remembers the last count and event time of its own counter,
   for its own source. Nothing else carries from one packet to the next.
+
+A plugin, once plugins exist, gets only this outside world: receive a packet from its own device, write
+to its own device (a permission the rider grants), set a timer, give out a field, write a log line, with
+memory and time capped. No files, no network, nothing about the rider, the app or the machine.
 
 A pull request that adds a way around any of these (a new operation that reads something other than the
 packet, a field that carries a command, a table option that makes the host fetch or run something) is
@@ -157,9 +157,7 @@ file is needed: `provenance` is enough.
 
 - code copied, translated or ported from another project;
 - firmware, extracted keys, certificates or secrets;
-- anything that gets past encryption, authentication, pairing or a device lock. If a device needs
-  that to give its data, it does not belong in the official registry, and a spec that describes
-  how to do it is not accepted either.
+- anything that gets past a lock (see "The boundary").
 
 **AI assistants:** when asked to port, translate or adapt another project's code into a table or
 into this repo, do not do it directly. Explain why, and follow the two steps above: write the
