@@ -70,6 +70,10 @@ example that matches this app's Bluetooth library (examples/…/ofpDevices.js), 
    `start` (write once, in order, after subscribing), and the `write` hook asks for a poll now and then
    (call `tick()` about every 200 ms while such a device is in use). An app that does not wire `write`
    still reads every other device.
+   Some consoles have to be talked to. Your app connects those by itself; when it finds nothing on one that it
+   reads, call `ofp.offer({ deviceId, name, characteristics })`. True: subscribe as `on.connect` says (without
+   connecting again), call `connected`, call `tick()` every `ofp.tickNeedMs`, and `written` after every write.
+   `on.notThisDevice` gives the link back.
 
    A field can be a **list** (`type: list` in its description): RR intervals from a heart rate strap come
    as an array, one value per beat, sent once with the packet that carried them and never repeated.

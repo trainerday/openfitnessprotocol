@@ -15,9 +15,12 @@
 //! Requests: `{"op":"advertisement","device_id":"…","name":"M3","rssi":-60,"manufacturer_data":"0201…","now_ms":1234}`
 //! `{"op":"tick","now_ms":1234}` (about once a second), `{"op":"configure",…}` (host settings),
 //! `{"op":"use_source","source_id":"…","now_ms":…}`, `{"op":"release_source","source_id":"…"}` and
-//! `{"op":"sources","now_ms":…}`. Replies: `{"messages":[…]}` or `{"error":"…"}`.
+//! `{"op":"sources","now_ms":…}`. For a device the app connected to by itself:
+//! `{"op":"discovered","device_id":"…","name":"…","characteristics":[{"service":"fff0","characteristic":"fff1"},…],"now_ms":…}`
+//! and, after each `write`, `{"op":"written","device_id":"…","characteristic":"…","ok":true,"now_ms":…}`. While such a device is
+//! read, `tick` goes about every 100 ms: its writes come from there. Replies: `{"messages":[…]}` or `{"error":"…"}`.
 
-use ofp_core::{Advertisement, Core, Message};
+use ofp_core::{Advertisement, Core, DiscoveredCharacteristic, Message};
 use serde::Deserialize;
 use std::cell::RefCell;
 
@@ -39,6 +42,16 @@ pub enum Request {
         services: Vec<String>,
         now_ms: u64,
     },
+    /// The app connected to a device by itself and offers the open link, with what it found on it.
+    Discovered {
+        device_id: String,
+        #[serde(default)]
+        name: Option<String>,
+        characteristics: Vec<DiscoveredCharacteristic>,
+        now_ms: u64,
+    },
+    /// The host finished a `write` message, to this characteristic; `ok` false when it failed.
+    Written { device_id: String, characteristic: String, ok: bool, now_ms: u64 },
     /// The host connected the device and subscribed, as a `connect` message asked.
     Connected { device_id: String, now_ms: u64 },
     /// The connection ended, or could not be made.
@@ -103,6 +116,11 @@ pub fn call(core: &mut Core, request: &str) -> Result<Vec<Message>, String> {
         Request::Advertisement { device_id, name, rssi, manufacturer_data, services, now_ms } => {
             let data = unhex(&manufacturer_data)?;
             core.on_advertisement(&Advertisement { device_id: &device_id, name: name.as_deref(), rssi, manufacturer_data: &data, services: &services, now_ms })
+        }
+        Request::Discovered { device_id, name, characteristics, now_ms } => core.on_discovered(&device_id, name.as_deref().unwrap_or_default(), &characteristics, now_ms),
+        Request::Written { device_id, characteristic, ok, now_ms } => {
+            core.on_written(&device_id, &characteristic, ok, now_ms);
+            Vec::new()
         }
         Request::Connected { device_id, now_ms } => {
             core.on_connected(&device_id, now_ms);
@@ -272,5 +290,35 @@ mod tests {
             assert!(ofp_core_new(bad.as_ptr(), bad.len()).is_null());
             assert!(read_reply(ofp_last_error()).contains("bundle"));
         }
+    }
+
+    const SESSION_BUNDLE: &str = r#"{"version":1,
+      "fields":[{"id":1,"key":"power","name":"Power","unit":"W","type":"int","min":0,"max":3000,"kind":"instantaneous","tier":"experimental"}],
+      "tables":[{"id":"console","name":"Console","reader":"session","version":1,
+        "match":[{"name_prefix":"Console"}],
+        "stale_after_ms":3000,
+        "session":{
+          "links":[{"service":"fff0","notify":"fff1","write":"fff2"}],
+          "framing":{"start":240,"lengths":{"176":4},"checksum":"sum8"},
+          "identify":{"send":[240,160],"expect":[240,176,1,161],"tries":1,"wait_ms":1000},
+          "status":{"when":{"num":0},"poll":[240,162],"every_ms":500},
+          "setup":{"steps":[{"send":[240,161],"wait_ms":500}],"again_when":{"num":0},"again_after_ms":1000,"silent_polls":6,"retry_ms":2000,"tries":3}},
+        "fields":[{"field":"power","value":{"u8":2}}]}]}"#;
+
+    #[test]
+    fn a_link_the_app_offers_is_talked_to_one_write_at_a_time() {
+        let mut core = Core::new(SESSION_BUNDLE).unwrap();
+        let mut send = |req: &str| serde_json::to_value(call(&mut core, req).unwrap()).unwrap();
+        let none = serde_json::json!([]);
+        let found = r#""characteristics":[{"service":"FFF0","characteristic":"FFF1"},{"service":"fff0","characteristic":"fff2"}]"#;
+        let m = send(&format!(r#"{{"op":"discovered","device_id":"d","name":"Console 1",{found},"now_ms":0}}"#));
+        assert_eq!((&m[0]["type"], &m[0]["subscribe"][0]["characteristic"]), (&"connect".into(), &"fff1".into()));
+        send(r#"{"op":"connected","device_id":"d","now_ms":0}"#);
+        assert_eq!(send(r#"{"op":"tick","now_ms":100}"#)[0]["write"]["data"], "f0a0");
+        // no answer, but the write is not finished either: nothing more until it is
+        assert_eq!(send(r#"{"op":"tick","now_ms":1500}"#), none);
+        assert_eq!(send(r#"{"op":"written","device_id":"d","characteristic":"FFF2","ok":false,"now_ms":1500}"#), none);
+        assert_eq!(send(r#"{"op":"tick","now_ms":2500}"#), serde_json::json!([{ "type": "not_this_device", "device_id": "d", "answered": false }]));
+        assert!(call(&mut core, r#"{"op":"written","device_id":"d","characteristic":"fff2","now_ms":1}"#).is_err(), "a host says how it went");
     }
 }

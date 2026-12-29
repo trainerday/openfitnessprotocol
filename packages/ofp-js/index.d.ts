@@ -89,6 +89,9 @@ export interface OfpOptions {
     connect?: (request: OfpConnectRequest) => void
     /** A device that answers only when asked: write these fixed bytes now. Needs tick() every 200 ms or so. */
     write?: (request: OfpWrite & { id: string; deviceId: string }) => void
+    /** A device on a link the app offered (`offer`) is not one OFP reads: the link is the app's again.
+     *  `answered`: it said it is something else; false when it said nothing. OFP writes nothing more to it. */
+    notThisDevice?: (request: { deviceId: string; answered: boolean }) => void
     /** The device is no longer in use: the connection is not needed for it. */
     disconnect?: (request: { id: string; deviceId: string }) => void
     /** Once a minute for a device in use: how well the radio hears it. */
@@ -120,6 +123,15 @@ export class Ofp {
   /** Bluetooth company ids the registry's tables match on. */
   readonly companyIds: number[]
   advertisement(a: OfpAdvertisement): void
+  /**
+   * The app connected to a device by itself, found nothing there it reads, and offers the open link. True when a
+   * table may know it: `on.connect` says what to subscribe to (do not connect again), then call `connected`.
+   */
+  offer(link: { deviceId: string; name?: string | null; characteristics: Array<{ service: string; characteristic: string }> }): boolean
+  /** A write `on.write` asked for is finished (`ok` false: it failed). Needed on offered links: one write at a time. */
+  written(deviceId: string, characteristic: string, ok: boolean): void
+  /** How often tick() has to be called now, in ms. */
+  readonly tickNeedMs: number
   connected(deviceId: string): void
   disconnected(deviceId: string): void
   notification(deviceId: string, characteristic: string, bytes: Uint8Array | number[] | string): void

@@ -7,6 +7,12 @@ How to write it: one line per thing a user would notice, new things first, at mo
 fixes are folded into a last "Bug fixes and improvements". Notes for the next release go under `## Next`;
 `scripts/release.sh` turns that heading into the version and date.
 
+## Next
+
+- For table writers: sessions, for consoles that must be greeted, wait for an answer or lock themselves after a
+  workout. A table still sends only fixed bytes; when may now depend on what the device last said.
+- For app makers: offer OFP a device your app connected and cannot read (`offer`, `written`, `on.notThisDevice`).
+
 ## 0.2.4 (2026-11-24)
 
 - Tymewear VitalPro: breathing rate and minute ventilation are now read correctly. They were shown at a

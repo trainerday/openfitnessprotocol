@@ -1,0 +1,113 @@
+id: iconsole-treadmill
+name: iConsole+ treadmill
+reader: session
+version: 1
+# Experimental, without a recording of our own: the frames are from other people's logs (see provenance).
+status: experimental
+
+provenance: >
+  Written from docs/apps/td-electron/specs/iconsole-treadmill.md (TD repo) only, a facts-only description made
+  in a separate session; this table was written without seeing any other project's code. The frames there come
+  from logs and a Bluetooth recording of JTX treadmills attached to public QZ issues (#605, #2817, #2223,
+  #2523) and from the public protocol notes of ha-iconsole (Apache-2.0, tested on a Zipro).
+verified_on:
+  - not tried on a real console with OFP yet; the status frames in the vectors are real ones from JTX logs
+
+# iConsole+ bikes use the same names: the name is only a guess, `identify` settles it.
+match:
+  - name_prefix: iConsole+
+  - name_prefix: i-Console+
+
+# A frame: F0, command, client (00), meter (D2), data, checksum. Every byte between the command and the
+# checksum is sent as its value + 1, so client and meter are 01 D3 on the wire. A reply has the command + 10.
+#
+# The status (B2), 19 bytes, positions on the wire:
+#   4 seconds   5 minutes   6-7 distance   8-9 energy
+#   10-11  heart rate, high x 100 + low (0 = none)
+#   12-13  speed, high x 100 + low, 0.1 km/h
+#   14     incline, whole %
+#   15     state: 0 idle, 1 slowing or ended, 2 started, 3 paused (on the wire 1 to 4)
+#   16     warm-up: 0 idle, 1 countdown, 3 belt running (on the wire 1, 2, 4)
+#   17     not known
+# Fields are read from a whole status only. A value is sent + 1, so a 0 among them is not a value and the
+# status is not read. The same condition as `session.status.when`, which decides what the states see.
+only_when: >-
+  u8[1] == 0xb2 && u8[2] == 1 && u8[3] == 0xd3
+  && (u8[4] && u8[5] && u8[6] && u8[7] && u8[8] && u8[9] && u8[10])
+  && (u8[11] && u8[12] && u8[13] && u8[14] && u8[15] && u8[16] && u8[17])
+stale_after_ms: 5000
+
+session:
+  links:
+    - service: 49535343-fe7d-4ae5-8fa9-9fafd205e455
+      notify: 49535343-1e4d-4bd9-ba61-23c647249616
+      write: 49535343-8841-43f4-a8d4-ecbe34729bb3
+      with_response: true
+    - { service: fff0, notify: fff1, write: fff2, with_response: false }
+
+  # Treadmill, bike, rower, power, speed and cadence data in the standard form: left to the app.
+  unless: ["2acd", "2ad2", "2ad1", "2a63", "2a5b"]
+
+  framing:
+    start: 0xf0
+    lengths: { 0xb0: 5, 0xb1: 10, 0xb2: 19, 0xb3: 12, 0xb4: 16, 0xb5: 6, 0xbe: 6, 0xbf: 6 }
+    checksum: sum8
+
+  # Hello without ids. Only a treadmill of meter D2 answers with 01 D3; a bike hears nothing more.
+  identify: { send: "f0 a0 01 01 92", expect: "f0 b0 01 d3 74", tries: 3, wait_ms: 1000 }
+
+  # The same condition as `only_when` above: a status that is not read must not say the belt stands still.
+  status:
+    when: >-
+      u8[1] == 0xb2 && u8[2] == 1 && u8[3] == 0xd3
+      && (u8[4] && u8[5] && u8[6] && u8[7] && u8[8] && u8[9] && u8[10])
+      && (u8[11] && u8[12] && u8[13] && u8[14] && u8[15] && u8[16] && u8[17])
+    poll: "f0 a2 01 d3 66"
+    every_ms: 500
+
+  states:
+    # The belt stands still: idle at speed 0, or state 1 with the warm-up back at 0 (the speed field may then
+    # still say 1.0) or with speed 0. Paused, and slowing down (state 1, warm-up 3, speed above 0), are not.
+    stopped: >-
+      u8[15] == 1 && u8[12] == 1 && u8[13] == 1
+      || u8[15] == 2 && (u8[16] == 1 || u8[12] == 1 && u8[13] == 1)
+    # The runner pressed Start on the console and it counts down.
+    countdown: u8[15] == 3 && u8[16] == 2
+
+  # The console keeps its buttons locked until mode, targets and unlock. The reset would end a run, so it, the
+  # mode and the targets go out only while the belt stands still.
+  # The waits, retries and silent_polls are our choice, the same as in the TrainerDay desktop app: the logs do
+  # not settle them.
+  setup:
+    steps:
+      - { send: "f0 a0 01 d3 64", wait_ms: 1000 } # hello with ids: also wakes a silent console
+      - { send: "f0 a5 01 d3 04 6d", while: stopped, wait_ms: 500 } # reset
+      - { send: "f0 a3 01 d3 01 15 01 02 51 01 51 23", while: stopped, wait_ms: 500 } # mode
+      - { send: "f0 a4 01 d3 01 01 01 01 01 01 01 01 01 01 01 73", while: stopped, wait_ms: 500 } # targets: none
+    # "Locked", about 2 s after a run ended and up to three times; then the console answers no more polls.
+    again_when: u8[1] == 0xbf && u8[4] == 3
+    again_after_ms: 1000
+    silent_polls: 6
+    retry_ms: 2000
+    tries: 3
+
+  respond:
+    # Unlock the console's buttons, until it says they are unlocked.
+    - { send: "f0 af 01 d3 02 75", on: setup, until: "u8[1] == 0xbf && u8[4] == 2", every_ms: 2000, max: 6 }
+    # Confirm the start the runner just made. "Not yet" is 4, "taken" is 2.
+    - send: "f0 a5 01 d3 02 6b"
+      on: { from: stopped, to: countdown }
+      while: countdown
+      until: u8[1] == 0xb5 && u8[4] == 2
+      every_ms: 1000
+      max: 10
+
+fields:
+  # 0 when idle, paused, or ended (state 1 with warm-up 0), whatever the speed field says.
+  speed: >-
+    u8[15] == 1 || u8[15] == 4 || u8[15] == 2 && u8[16] == 1
+    ? 0 : ((u8[12] - 1) * 100 + (u8[13] - 1)) / 10
+  incline: u8[14] - 1
+  heart_rate:
+    value: (u8[10] - 1) * 100 + (u8[11] - 1)
+    only_when: (u8[10] - 1) * 100 + (u8[11] - 1) > 0

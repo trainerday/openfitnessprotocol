@@ -32,11 +32,13 @@ This is what the design promises, and what a report should be measured against.
 **A table** is data. It can say which packets it matches and how bytes become fields: positions, masks,
 conditions, arithmetic. It cannot contain code. It cannot name a file, an address, a program or another
 device. The only thing it can send to a device is **fixed bytes it declares**, so the device starts
-sending its data: written once after connecting (`start`) or repeated at a fixed interval (`poll`, at
-least 200 ms apart), exactly as written in the table, never computed, never built from anything the
-device or the app says, never to a trainer's or power meter's control point, at most 16 frames of 64
+sending its data: written once after connecting (`start`), repeated at a fixed interval (`poll`, at
+least 200 ms apart), or in a `session`, where which frame goes out and when may depend on what the device
+last said (the same frame never twice within 200 ms, every retry counted and limited). Always exactly as
+written in the table, never computed, never built from anything the device or the app says, never to a trainer's or power meter's control point, at most 16 frames of 64
 bytes each. Its arithmetic is capped in depth and size, so it cannot make an app hang. The only state it keeps is the last count and time of a running counter (`rate`),
-per source. The core that reads tables has no access to the system it runs on: it is built
+per source, and for a session which of its named states were true at the last status, an unfinished message, and
+when its frames went out. The core that reads tables has no access to the system it runs on: it is built
 without the standard library and with unsafe code forbidden.
 
 **A plugin** (code for a device no table can read; designed, not built yet, and never part of this
@@ -44,7 +46,8 @@ repository) runs in a sandbox whose whole outside world is: receive a packet fro
 to its own device when the rider has allowed it, set a timer, give out a field, write a log line. No
 files, no network, nothing about the rider, the app or the machine.
 
-**Neither boundary is widened**, for any device or any contributor. A change that would give a table or
+**Neither boundary is widened for one device**, or for any contributor. The project's owner widened it once, for
+sessions (2026-12-29): the bytes stayed fixed, only their timing may follow the device. A change that would give a table or
 a plugin a way to reach outside it is refused.
 
 ## What is not promised

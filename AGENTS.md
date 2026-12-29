@@ -110,17 +110,25 @@ or any contributor (`SECURITY.md`, "The boundary"):
 - **Nothing outside the packet it was handed**: no files, no network, no other device, nothing about the
   rider, the app or the machine.
 - **Nothing sent to the device but declared fixed bytes**: a table may list frames to write so the device
-  starts sending (`start`, once after connecting) or answers (`poll`, repeated, at least 200 ms apart).
+  starts sending (`start`, once after connecting), answers (`poll`, repeated, at least 200 ms apart), or goes
+  on talking (`session`: which of its frames goes out, and when, may depend on what the device last said).
   Exactly the bytes in the table, never computed or built from anything the device sends, never to a
   control point (FTMS, Cycling Power, Speed and Cadence, Wahoo, Tacx, Elite), at most 16 frames of 64
   bytes.
-- **No locks**: only what the device sends openly. Nothing that answers a challenge, unlocks, pairs with
-  a secret or decrypts; a table cannot perform a handshake. A device that needs one stays out of the
-  registry (so Echelon, Kinetic and Peloton are not added), and so does a spec that describes how.
+- **No locks**: only what the device sends openly. Nothing that answers a challenge, pairs with a secret or
+  decrypts. The test: would the same fixed bytes work on every device of the kind? A greeting that anyone may
+  say is a `session`; an answer that has to be worked out from what the device sent is a lock. A device that
+  needs one stays out of the registry (so Echelon, Kinetic and Peloton are not added), and so does a spec that
+  describes how.
+- **Nothing that moves a machine**: a session sets no speed, incline or resistance, and never starts a belt. It
+  may confirm a start the person just made on the machine, when the machine waits for that. A frame that would
+  disturb someone who is training (a reset) has a `while` with the state in which it is safe.
 - **No unbounded work**: the arithmetic is capped in depth and size, a layout has at most 32 parts, a
   repeating part at most 16 elements, and the check refuses a table that goes past the cap.
-- **Nothing kept but a counter**: a `rate` remembers the last count and event time of its own counter,
-  for its own source. Nothing else carries from one packet to the next.
+- **Nothing kept but a counter and a conversation**: a `rate` remembers the last count and event time of its own
+  counter, for its own source. A `session` remembers which of its named states were true at the last status,
+  the start of a message that has not all arrived, and which of its frames went out when. Nothing else carries
+  from one packet to the next.
 
 A plugin, once plugins exist, gets only this outside world: receive a packet from its own device, write
 to its own device (a permission the rider grants), set a timer, give out a field, write a log line, with

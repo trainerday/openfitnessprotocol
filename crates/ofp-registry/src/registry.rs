@@ -1,7 +1,7 @@
 //! Reads the registry (fields and tables as YAML) and compiles it into the bundle the core loads.
 
 use crate::exprparse;
-use ofp_core::{Bundle, Expr, FieldDef, FieldType, Instance, Layout, LayoutPart, MatchRule, NotifySpec, PartType, RateSpec, SampleKind, Table, TableField, Tier, Writes, BUNDLE_VERSION, MAX_LAYOUT_PARTS};
+use ofp_core::{Bundle, Expr, FieldDef, FieldType, Instance, Layout, LayoutPart, MatchRule, NotifySpec, PartType, RateSpec, SampleKind, Session, Table, TableField, Tier, Writes, BUNDLE_VERSION, MAX_LAYOUT_PARTS};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -102,6 +102,37 @@ fn frame_bytes(hex: &str) -> Result<Vec<u8>, String> {
     Ok((0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0)).collect())
 }
 
+/// `session:` is written as the bundle has it, except that frames are hex (as in `start:`) and conditions are
+/// expressions. Put both in the bundle's form, wherever they are.
+fn session_parts(v: &mut serde_yaml_ng::Value, path: &str, errors: &mut Vec<String>) {
+    match v {
+        serde_yaml_ng::Value::Mapping(m) => {
+            for (k, v) in m.iter_mut() {
+                let key = k.as_str().unwrap_or_default();
+                let here = format!("{path} {key}");
+                let made = if path.ends_with(" states") || matches!(key, "when" | "until" | "again_when") {
+                    exprparse::parse(&scalar_to_expr(v).unwrap_or_default()).and_then(|e| serde_yaml_ng::to_value(e).map_err(|e| e.to_string()))
+                } else if matches!(key, "send" | "expect" | "poll") {
+                    frame_bytes(v.as_str().unwrap_or_default()).map(serde_yaml_ng::Value::from)
+                } else {
+                    session_parts(v, &here, errors);
+                    continue;
+                };
+                match made {
+                    Ok(made) => *v = made,
+                    Err(e) => errors.push(format!("{here}: {e}")),
+                }
+            }
+        }
+        serde_yaml_ng::Value::Sequence(list) => {
+            for (i, v) in list.iter_mut().enumerate() {
+                session_parts(v, &format!("{path} {}", i + 1), errors);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// `rate:` in a field — the speed of a running counter.
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -163,6 +194,8 @@ struct TableSrc {
     start: Option<WritesSrc>,
     #[serde(default)]
     poll: Option<WritesSrc>,
+    #[serde(default)]
+    session: Option<serde_yaml_ng::Value>,
     fields: serde_yaml_ng::Mapping,
 }
 
@@ -397,8 +430,8 @@ pub fn compile_table(text: &str, shown: &str, stem: Option<&str>, known: &BTreeS
     if stem.is_some_and(|s| s != t.id) {
         errors.push(format!("{shown}: the file must be named {}.yaml", t.id));
     }
-    if t.reader != "broadcast" && t.reader != "notify" {
-        errors.push(format!("{shown}: reader '{}' does not exist (readers: broadcast, notify)", t.reader));
+    if !matches!(t.reader.as_str(), "broadcast" | "notify" | "session") {
+        errors.push(format!("{shown}: reader '{}' does not exist (readers: broadcast, notify, session)", t.reader));
     }
     if (t.reader == "notify") != t.notify.is_some() {
         errors.push(format!("{shown}: `notify:` (service and characteristic) goes with `reader: notify`, and only with it"));
@@ -534,12 +567,20 @@ pub fn compile_table(text: &str, shown: &str, stem: Option<&str>, known: &BTreeS
     };
     let start = writes("start", &t.start, errors);
     let poll = writes("poll", &t.poll, errors);
+    let session = t.session.and_then(|mut v| {
+        let before = errors.len();
+        session_parts(&mut v, &format!("{shown}: session"), errors);
+        if errors.len() > before {
+            return None;
+        }
+        serde_yaml_ng::from_value::<Session>(v).map_err(|e| errors.push(format!("{shown}: session: {e}"))).ok()
+    });
     if errors.len() == before {
         let notify = t.notify.map(|n| NotifySpec { service: n.service, characteristic: n.characteristic, min_length: n.min_length });
         if t.status == "draft" {
             DRAFTS.with(|d| d.borrow_mut().insert(t.id.clone()));
         }
-        let table = Table { id: t.id, name: t.name, reader: t.reader, version: t.version, matches, notify, only_when, instance, stale_after_ms: t.stale_after_ms, layout, start, poll, fields: tfields };
+        let table = Table { id: t.id, name: t.name, reader: t.reader, version: t.version, matches, notify, only_when, instance, stale_after_ms: t.stale_after_ms, layout, start, poll, session, fields: tfields };
         // the limits (control points, sizes, intervals) are the core's: `ofp check` loads the bundle into it
         Some(table)
     } else {
@@ -582,5 +623,81 @@ impl Registry {
 
     pub fn tolerance(&self, key: &str) -> Tolerance {
         self.tolerances.get(key).copied().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ofp_core::RespondOn;
+
+    const SESSION: &str = r#"
+id: console
+name: Console
+reader: session
+version: 1
+status: draft
+provenance: test
+verified_on: [test]
+match:
+  - name_prefix: Console
+stale_after_ms: 5000
+session:
+  links:
+    - { service: fff0, notify: fff1, write: fff2 }
+  unless: ["2ad2"]
+  framing: { start: 0xf0, lengths: { 0xb0: 5, 0xb2: 6 }, checksum: sum8 }
+  identify: { send: "f0 a0 01 01 92", expect: "f0 b0 01 d3 74", tries: 3, wait_ms: 1000 }
+  status: { when: "u8[1] == 0xb2", poll: "f0 a2 01 d3 66", every_ms: 500 }
+  states:
+    stopped: u8[4] == 1
+    moving: u8[4] == 2
+  setup:
+    steps:
+      - { send: "f0 a0 01 d3 64", wait_ms: 1000 }
+      - { send: "f0 a5 01 d3 04 6d", while: stopped, wait_ms: 500 }
+    again_when: u8[1] == 0xbf
+    again_after_ms: 1000
+    silent_polls: 6
+    retry_ms: 2000
+    tries: 3
+  respond:
+    - { send: "f0 af", on: setup, until: "u8[1] == 0xbf", every_ms: 2000, max: 6 }
+    - { send: "f0 a5", on: { from: stopped, to: moving }, while: moving, until: "u8[1] == 0xb5", every_ms: 1000, max: 10 }
+fields:
+  power: u8[4]
+"#;
+
+    fn compile(yaml: &str) -> (Option<Table>, Vec<String>) {
+        let mut errors = Vec::new();
+        let table = compile_table(yaml, "console.yaml", None, &BTreeSet::from(["power".to_string()]), &mut errors);
+        (table, errors)
+    }
+
+    #[test]
+    fn a_session_compiles_from_hex_and_expressions_and_the_core_takes_it() {
+        let (table, errors) = compile(SESSION);
+        assert!(errors.is_empty(), "{errors:?}");
+        let table = table.unwrap();
+        let s = table.session.as_ref().unwrap();
+        assert_eq!(s.identify.expect, [0xf0, 0xb0, 0x01, 0xd3, 0x74]);
+        assert_eq!(s.framing.lengths, BTreeMap::from([(0xb0, 5), (0xb2, 6)]));
+        assert_eq!(s.setup.steps[1].only_while.as_deref(), Some("stopped"));
+        assert_eq!(s.respond[1].on, RespondOn::Change { from: "stopped".into(), to: "moving".into() });
+        let power = FieldDef { id: 1, key: "power".into(), name: "Power".into(), unit: "W".into(), ty: FieldType::Int, decimals: 0, min: 0.0, max: 3000.0, kind: SampleKind::Instantaneous, tier: Tier::Experimental };
+        let bundle = Bundle { version: BUNDLE_VERSION, fields: vec![power], tables: vec![table] };
+        // and the way an app gets it, as JSON
+        ofp_core::Core::new(&serde_json::to_string(&bundle).unwrap()).map(|_| ()).unwrap();
+    }
+
+    #[test]
+    fn what_is_wrong_in_a_session_is_said_all_at_once() {
+        let (table, errors) = compile(&SESSION.replace("f0 a5 01 d3 04 6d", "f0 a").replace("stopped: u8[4] == 1", "stopped: u8[4] =="));
+        assert!(table.is_none());
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors.iter().any(|e| e.contains("session setup steps 2 send") && e.contains("not hex")), "{errors:?}");
+        assert!(errors.iter().any(|e| e.contains("session states stopped")), "{errors:?}");
+        let (_, errors) = compile(&SESSION.replace("silent_polls", "silent_pols"));
+        assert!(errors.iter().any(|e| e.contains("silent_pols")), "{errors:?}");
     }
 }

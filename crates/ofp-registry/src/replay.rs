@@ -1,7 +1,7 @@
 //! Runs a capture through the core: the same path a live device takes.
 
-use ofp_capture::{unhex, Line, PacketKind};
-use ofp_core::{Advertisement, Core, Message};
+use ofp_capture::{unhex, GattService, Line, PacketKind};
+use ofp_core::{Advertisement, Core, DiscoveredCharacteristic, Message};
 use std::collections::BTreeMap;
 
 /// The device id a capture is replayed under.
@@ -59,10 +59,15 @@ impl Collector {
                     self.timeline.push(Decoded { t, source_id, fields: values_of(&fields), stale });
                 }
                 Message::SourceStale { .. } => self.stats.stale_events += 1,
-                Message::SourceInUse { .. } | Message::SourceLost { .. } | Message::Connect { .. } | Message::Disconnect { .. } | Message::Write { .. } => {}
+                Message::SourceInUse { .. } | Message::SourceLost { .. } | Message::Connect { .. } | Message::Disconnect { .. } | Message::Write { .. } | Message::NotThisDevice { .. } => {}
             }
         }
     }
+}
+
+/// What a recording's header says was found on the device, as the core takes it.
+pub fn characteristics_of(gatt: &[GattService]) -> Vec<DiscoveredCharacteristic> {
+    gatt.iter().flat_map(|g| g.characteristics.iter().map(|c| DiscoveredCharacteristic { service: g.uuid.clone(), characteristic: c.uuid.clone() })).collect()
 }
 
 pub fn replay(core: &mut Core, lines: &[Line]) -> Result<Collector, String> {
@@ -71,14 +76,15 @@ pub fn replay(core: &mut Core, lines: &[Line]) -> Result<Collector, String> {
     let mut last_adv: Option<u64> = None;
     // A recording of a connected device holds its notifications, not the advert that led to the
     // connection. Play that part: the device is heard (name and services from the header), every
-    // table that knows it is used, and the connection is made.
-    let (name, services) = match lines.first() {
+    // table that knows it is used, and the connection is made. What a session asked is not in it either: its link
+    // is taken as identified.
+    let (name, services, found) = match lines.first() {
         Some(Line::Header { device, gatt, .. }) => {
             let mut services = device.services.clone();
             services.extend(gatt.iter().map(|g| g.uuid.clone()));
-            (device.name.clone(), services)
+            (device.name.clone(), services, characteristics_of(gatt))
         }
-        _ => (None, Vec::new()),
+        _ => (None, Vec::new(), Vec::new()),
     };
     if lines.iter().any(|l| matches!(l, Line::Packet { kind: PacketKind::Notify, .. })) {
         let appeared = core.on_advertisement(&Advertisement { device_id: CAPTURE_DEVICE, name: name.as_deref(), rssi: None, manufacturer_data: &[], services: &services, now_ms: 0 });
@@ -88,6 +94,7 @@ pub fn replay(core: &mut Core, lines: &[Line]) -> Result<Collector, String> {
             }
         }
         c.take(appeared);
+        c.take(core.replay_link(CAPTURE_DEVICE, name.as_deref().unwrap_or_default(), &found, 0));
         core.on_connected(CAPTURE_DEVICE, 0);
     }
     for line in lines {

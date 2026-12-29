@@ -1,6 +1,7 @@
 //! The compiled registry: fields and tables, as the core loads them.
 
 use crate::expr::{Expr, PartType};
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
@@ -94,6 +95,9 @@ pub struct Table {
     /// answer only when asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll: Option<Writes>,
+    /// `reader: session`: a device that must be talked to depending on what it last said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<Session>,
     pub fields: Vec<TableField>,
 }
 
@@ -124,6 +128,137 @@ pub struct Writes {
     /// `poll` only: how often a frame is written.
     #[serde(default)]
     pub every_ms: u64,
+}
+
+/// At most this many named states in a session, and tries of anything it repeats.
+pub const MAX_STATES: usize = 16;
+pub const MAX_TRIES: u32 = 10;
+/// The longest wait or interval a session may ask for.
+pub const MAX_WAIT_MS: u64 = 60_000;
+
+/// `reader: session`: the frames are as fixed as those of `start` and `poll`; only *when* one goes out
+/// depends on what the device last said. What each part means to the device is in the table, not here.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Session {
+    /// Where the device may have its data; the first one that is complete on the device is used.
+    pub links: Vec<SessionLink>,
+    /// A device with one of these characteristics is left to the app: it has data in a standard form.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unless: Vec<String>,
+    pub framing: Framing,
+    pub identify: Identify,
+    pub status: StatusSpec,
+    /// Named conditions on a status frame. Each is true or not until the next status.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub states: BTreeMap<String, Expr>,
+    pub setup: Setup,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub respond: Vec<Respond>,
+}
+
+/// One service with the characteristic that notifies and the one that is written to.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct SessionLink {
+    pub service: String,
+    pub notify: String,
+    pub write: String,
+    #[serde(default)]
+    pub with_response: bool,
+}
+
+/// A frame is a start byte, a command byte that says how long it is, and a checksum as the last byte.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Framing {
+    pub start: u8,
+    /// Command byte → length of the whole frame.
+    pub lengths: BTreeMap<u8, usize>,
+    pub checksum: Checksum,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Checksum {
+    /// The low 8 bits of the sum of the bytes before it.
+    Sum8,
+}
+
+/// The first thing said to a device. Only one that answers exactly `expect` hears anything else.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Identify {
+    pub send: Vec<u8>,
+    pub expect: Vec<u8>,
+    pub tries: u32,
+    pub wait_ms: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct StatusSpec {
+    /// Which frames are a status.
+    pub when: Expr,
+    /// The frame that asks for one.
+    pub poll: Vec<u8>,
+    pub every_ms: u64,
+}
+
+/// Frames sent in order to make the device ready, and when that has to be done again.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Setup {
+    pub steps: Vec<SetupStep>,
+    /// A frame that says the device needs its setup again.
+    pub again_when: Expr,
+    pub again_after_ms: u64,
+    /// So many polls without an answer say the same.
+    pub silent_polls: u32,
+    /// When nobody answers a setup: how long to the next one, and how many in all. Whatever asks for them, two setups
+    /// never start closer together than this.
+    pub retry_ms: u64,
+    pub tries: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct SetupStep {
+    pub send: Vec<u8>,
+    /// Sent only while this state is true. All steps that have one name the same state.
+    #[serde(rename = "while", default, skip_serializing_if = "Option::is_none")]
+    pub only_while: Option<String>,
+    /// How long to wait for the reply.
+    pub wait_ms: u64,
+}
+
+/// A frame that is repeated after something happened, until the device answers it.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Respond {
+    pub send: Vec<u8>,
+    pub on: RespondOn,
+    #[serde(rename = "while", default, skip_serializing_if = "Option::is_none")]
+    pub only_while: Option<String>,
+    pub until: Expr,
+    pub every_ms: u64,
+    pub max: u32,
+}
+
+/// `"setup"`, or `{ "from": state, "to": state }`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum RespondOn {
+    Moment(RespondMoment),
+    /// `from` was true in the status just before and `to` was not; `to` is true in this one.
+    Change { from: String, to: String },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RespondMoment {
+    /// A setup came to its end, or was asked for while it cannot run.
+    Setup,
 }
 
 /// At most this many parts in a layout.

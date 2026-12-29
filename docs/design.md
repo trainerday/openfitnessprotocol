@@ -115,7 +115,7 @@ automated checks replay it.
 |---|---|
 | `id`, `name`, `version` | Identity. `id` is also the file name |
 | `status` | `draft` (started without the device in hand: no recording yet, left out of the bundle apps get, tried by its owner in the Studio), `experimental`, or `stable` |
-| `reader` | `broadcast` (the values are in the advertisement) or `notify` (the device is connected to and one characteristic's notifications are read) |
+| `reader` | `broadcast` (the values are in the advertisement) `notify` (the device is connected to and one characteristic's notifications are read), or `session` (as `notify`, for a device that has to be talked to: see "Sessions") |
 | `provenance`, `verified_on` | Where the knowledge comes from; the device and firmware it was checked on. Required |
 | `match` | A list of rules; the first that fits wins. `manufacturer_id` (the Bluetooth company id at the start of the manufacturer data), `name_prefix`, `min_length` of the payload, and an optional `when` condition. A rule with no `manufacturer_id` reads a bare payload and must give `name_prefix` |
 | `match` in a `notify` table | Says which advertising device this is: `name_prefix`, `manufacturer_id` and/or `service` (a service it advertises). Every criterion a rule gives must hold; any rule may fit |
@@ -128,6 +128,26 @@ automated checks replay it.
 | `fields` | Field key → expression, or `{ value, only_when, rate }` |
 | `start`, `poll` | Fixed bytes to write so a device sends its data: `{ service, characteristic, frames: [hex…], with_response }`; `poll` also has `every_ms` (at least 200) and its frames are written in turn. Never computed, never to a control point, at most 16 frames of 64 bytes. The core passes `start` with its `connect` message and asks for each poll with a `write` message (*decided 2026-11-20*: no device with a lock) |
 | `rate` in a field | The speed of a running counter (crank or wheel revolutions, strokes): `{ count, time, count_wrap, time_wrap, time_unit, stop_ms }`. Between two packets with a new event, `rate` in the field's `value` is the counter's change per second (both counters may start again from zero at their wrap). The same event repeated for `stop_ms` (default 3000) reads 0. `wheel` is the wheel's circumference in metres, as the app set it. The only thing a table keeps between packets: the last count and time of each rate, per source |
+
+**Sessions** (*as built*). Some consoles send nothing until they are greeted, lock themselves after a workout,
+or wait for a start to be confirmed. A table for one has `reader: session` and a `session` block instead of
+`notify`, `start` and `poll`; `match` rules give a `name_prefix` and nothing else. The app connects by itself,
+finds nothing it reads, and offers the open link; OFP takes it or leaves it. Expressions read one whole message.
+
+| In `session` | Meaning |
+|---|---|
+| `links` | Where the device may have its data: `{ service, notify, write, with_response }`. The first one that is complete on the device is used |
+| `unless` | Characteristics that mean the device has its data in a standard form: the link is left to the app |
+| `framing` | How messages are cut from the notifications: `start` (the first byte), `lengths` (the second byte, the command → the whole length), `checksum: sum8` (the last byte is the sum of the others) |
+| `identify` | `{ send, expect, tries, wait_ms }`. Nothing else goes out until the device answered exactly `expect`. Another answer of the same command, or none, and the link goes back to the app |
+| `status` | `{ when, poll, every_ms }`: which messages are a status, and the frame that asks for one (every 200 to 1000 ms) |
+| `states` | Name → condition on a status |
+| `setup` | `steps`: `{ send, while, wait_ms }`, each waiting for its answer (the command plus 0x10). Also when to do it all again: `again_when` (a condition on a message), `again_after_ms` later, or after `silent_polls` polls without an answer; `retry_ms` between two setups, `tries` in all |
+| `respond` | Rules `{ send, on, while, until, every_ms, max }`: armed by `on` (`setup`: at the end of one; `{ from, to }`: a change from one state to another), then sent until a message fits `until` |
+
+A step or rule with `while` goes out only on a status less than 2 seconds old, with nothing sent since, in which
+that state is true; the core asks for one first. So a frame that is only safe in one state cannot go out on what
+the device said before a dropped message or before the phone put the app to sleep.
 
 Expressions read bytes from the payload (positions count from its start, after the company id) and
 combine them:
@@ -301,6 +321,11 @@ WebAssembly and native builds; requests and replies are JSON:
 | `source_in_use` | The source is now in use; `auto: true` when the core did it because the source was remembered and was heard |
 | `source_lost` | A source in use stayed silent for `lost_after_ms`. If it is remembered it is used again by itself when it is heard |
 
+**Links the app offers** (*as built*, `reader: session`). `{"op":"discovered","device_id":…,"name":…,"characteristics":[{"service":…,"characteristic":…}],"now_ms":…}`
+after connecting; a `connect` in the reply means OFP takes it (subscribe, do not connect again), then `connected`.
+Every `write` is answered with `{"op":"written","device_id":…,"characteristic":…,"ok":…,"now_ms":…}`, and
+`tick` goes every 100 ms. `not_this_device` gives the link back to the app.
+
 **Devices that are connected to** (*as built*, `reader: notify`). The core still has no Bluetooth: it
 asks, the host does.
 
@@ -358,8 +383,8 @@ from the start, so everything written before the stick exists will run on it.
 
 ## Rules of the official registry
 
-- **Tables only.** The registry hosts tables, never code. A table cannot perform a handshake or
-  decrypt anything.
+- **Tables only.** The registry hosts tables, never code. A table cannot answer a challenge or
+  decrypt anything. A `session` table may hold a conversation in fixed frames (`AGENTS.md`, "The boundary").
 - **No unlocks.** A table may decode what a device sends openly. Nothing in the registry may defeat
   authentication, encryption or pairing that the maker put there to restrict access. Edge cases
   (a fixed "start sending" command) are ruled on one by one and the rulings are kept in the repo.

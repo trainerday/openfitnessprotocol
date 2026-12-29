@@ -25,6 +25,24 @@ function keiser({ power = 150, cadence = 82, hr = 0, type = 0, bike = 197 } = {}
 }
 const BIKE = 'keiser-m3i:197'
 
+/** A made-up console that has to be talked to. Its messages: f0, command, value, checksum. */
+const u8 = (at, v) => ({ bin: ['eq', { u8: at }, { num: v }] })
+const sessionBundle = JSON.stringify({
+  version: 1,
+  fields: [{ id: 1, key: 'speed', name: 'Speed', unit: 'km/h', type: 'int', min: 0, max: 60, kind: 'instantaneous', tier: 'experimental' }],
+  tables: [{
+    id: 'console', name: 'Console', reader: 'session', version: 1, match: [{ name_prefix: 'Console' }], stale_after_ms: 5000,
+    only_when: u8(1, 0xb2), fields: [{ field: 'speed', value: { u8: 2 } }],
+    session: {
+      links: [{ service: 'fff0', notify: 'fff1', write: 'fff2' }], unless: ['2acd'],
+      framing: { start: 0xf0, lengths: { 176: 4, 178: 4 }, checksum: 'sum8' },
+      identify: { send: [0xf0, 0xa0], expect: [0xf0, 0xb0, 1, 0xa1], tries: 2, wait_ms: 500 },
+      status: { when: u8(1, 0xb2), poll: [0xf0, 0xa2], every_ms: 500 },
+      setup: { steps: [], again_when: { num: 0 }, again_after_ms: 1000, silent_polls: 6, retry_ms: 2000, tries: 3 },
+    },
+  }],
+})
+
 for (const [name, engine] of Object.entries(engines)) {
   const setup = (extra = {}) => {
     const seen = { devices: [], values: [], inUse: [], lost: [], silent: [], errors: [] }
@@ -38,6 +56,68 @@ for (const [name, engine] of Object.entries(engines)) {
     const pass = (ms) => { for (let t = 0; t < ms; t += 1000) { now += 1000; ofp.tick() } }
     return { ofp, seen, hear, pass }
   }
+
+  const link = (answers) => {
+    const seen = { connect: [], writes: [], not: [], devices: [], values: [], disconnect: [], errors: [] }
+    let now = 0
+    const ofp = new Ofp({
+      engine: engine(), bundle: sessionBundle, tickMs: 0, now: () => now,
+      on: {
+        connect: (r) => seen.connect.push(r), device: (d) => seen.devices.push(d), values: (v) => seen.values.push(v), notThisDevice: (r) => seen.not.push(r), disconnect: (r) => seen.disconnect.push(r), error: (e) => seen.errors.push(e),
+        write: (w) => seen.writes.push(w),
+      },
+    })
+    const pass = (ms) => {
+      for (let t = 0; t < ms; t += 100) {
+        now += 100
+        const n = seen.writes.length
+        ofp.tick()
+        for (const w of seen.writes.slice(n)) {
+          ofp.written('dev', w.characteristic, true)
+          const answer = answers[toHex(w.bytes)]
+          if (answer) ofp.notification('dev', 'fff1', answer)
+        }
+      }
+    }
+    const characteristics = [{ service: 'FFF0', characteristic: 'FFF1' }, { service: 'fff0', characteristic: 'fff2', properties: {} }]
+    return { ofp, seen, pass, characteristics }
+  }
+
+  test(`${name}: an open link the app offers is identified, read, and let go`, () => {
+    const { ofp, seen, pass, characteristics } = link({ f0a0: 'f0b001a1', f0a2: 'f0b20cae' })
+    assert.equal(ofp.tickNeedMs, 200)
+    assert.equal(ofp.offer({ deviceId: 'dev', name: 'Console 7', characteristics }), true)
+    assert.equal(ofp.tickNeedMs, 100)
+    assert.deepEqual(seen.connect[0].subscribe, [{ service: 'fff0', characteristic: 'fff1' }])
+    ofp.connected('dev')
+    pass(2000)
+    assert.equal(seen.devices[0].id, 'console:dev')
+    assert.equal(ofp.isInUse('console:dev'), true)
+    assert.equal(seen.values.at(-1).basic.speed, 12)
+    ofp.release('console:dev')
+    assert.deepEqual(seen.disconnect, [{ id: 'console:dev', deviceId: 'dev' }])
+    assert.equal(ofp.tickNeedMs, 200)
+    assert.deepEqual(seen.errors, [])
+    ofp.destroy()
+  })
+
+  test(`${name}: a link that is not ours goes back to the app, or is not taken at all`, () => {
+    for (const [answers, answered] of [[{ f0a0: 'f0b002a2' }, true], [{}, false]]) {
+      const { ofp, seen, pass, characteristics } = link(answers)
+      assert.equal(ofp.offer({ deviceId: 'dev', name: 'Console 7', characteristics }), true)
+      ofp.connected('dev')
+      pass(3000)
+      assert.deepEqual(seen.not, [{ deviceId: 'dev', answered }])
+      assert.equal(seen.writes.length, answered ? 1 : 2)
+      assert.equal(seen.devices.length, 0)
+      ofp.destroy()
+    }
+    const { ofp, seen, characteristics } = link({})
+    assert.equal(ofp.offer({ deviceId: 'dev', name: 'Lamp', characteristics }), false)
+    assert.equal(ofp.offer({ deviceId: 'dev', name: 'Console 7', characteristics: [...characteristics, { service: '1826', characteristic: '2acd' }] }), false)
+    assert.equal(seen.connect.length, 0)
+    ofp.destroy()
+  })
 
   test(`${name}: a device is offered once, described, and silent until the rider picks it`, () => {
     const { ofp, seen, hear, pass } = setup()

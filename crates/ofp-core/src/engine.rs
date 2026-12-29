@@ -1,14 +1,15 @@
-//! The broadcast reader and the table engine.
+//! The broadcast and notify readers and the table engine. What a session says and when is in `session.rs`.
 
-use crate::bundle::{Bundle, FieldDef, FieldType, MatchRule, RateSpec, SampleKind, Table, Tier, CONTROL_POINTS, MAX_FRAME_BYTES, MAX_LAYOUT_PARTS, MAX_LIST, MAX_WRITE_FRAMES, MIN_POLL_MS};
+use crate::bundle::{Bundle, FieldDef, FieldType, MatchRule, RateSpec, SampleKind, SessionLink, Table, Tier, CONTROL_POINTS, MAX_FRAME_BYTES, MAX_LAYOUT_PARTS, MAX_LIST, MAX_WRITE_FRAMES, MIN_POLL_MS};
 use crate::expr::{Cx, Expr, PartType};
+use crate::session::{self, Heard, Next, Phase, SessionRun};
 use crate::BUNDLE_VERSION;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Most sources the core tracks at once (a room of bikes). Further ones are ignored.
@@ -31,6 +32,13 @@ pub struct Advertisement<'a> {
 /// A characteristic the host subscribes to for a source.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Subscription {
+    pub service: String,
+    pub characteristic: String,
+}
+
+/// A characteristic the app found on a device it connected to by itself.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct DiscoveredCharacteristic {
     pub service: String,
     pub characteristic: String,
 }
@@ -91,8 +99,16 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         start: Vec<Write>,
     },
-    /// For the host: write these fixed bytes to the connected device (a table's `poll`).
+    /// For the host: write these fixed bytes to the connected device (a table's `poll`, or a frame of its
+    /// `session`). In a session nothing else is written until the host says it is done (`on_written`).
     Write { source_id: String, device_id: String, write: Write },
+    /// The device a session was tried on is not what its table is about, or there is no room for another source.
+    /// Nothing more is sent to it on this link; the host is free to use the link itself.
+    NotThisDevice {
+        device_id: String,
+        /// False when it gave no answer at all.
+        answered: bool,
+    },
     /// For the host: the source is no longer in use, the connection is not needed for it.
     Disconnect { source_id: String, device_id: String },
     Values {
@@ -120,7 +136,8 @@ pub enum Message {
         #[serde(skip_serializing_if = "core::ops::Not::not")]
         auto: bool,
     },
-    /// A source in use stayed silent for the host's `lost_after_ms`. It is no longer in use; if it
+    /// A source in use stayed silent for the host's `lost_after_ms`, or its device did not identify itself on a new
+    /// link (beside `not_this_device`). It is no longer in use; if it
     /// is remembered it is used again by itself when it is heard.
     SourceLost { source_id: String },
 }
@@ -231,6 +248,8 @@ struct RateState {
 pub struct Core {
     bundle: Bundle,
     sources: BTreeMap<String, Source>,
+    /// By device id: the links the app offered and a session table took, until they drop.
+    sessions: BTreeMap<String, SessionRun>,
     settings: Settings,
 }
 
@@ -264,6 +283,8 @@ impl Core {
                         }
                     }
                 }
+                // what a session needs is checked in one place, below
+                "session" => {}
                 other => return Err(format!("table {}: reader '{other}' is not in this core", t.id)),
             }
             if t.matches.is_empty() {
@@ -286,6 +307,7 @@ impl Core {
                     return Err(format!("table {}: unknown field '{}'", t.id, f.field));
                 }
             }
+            session::check(t)?;
             check_layout_and_rates(t)?;
             // a list field reads the repeating part, and only a list field does
             let repeating = t.layout.as_ref().and_then(|l| l.parts.iter().position(|p| p.repeat));
@@ -297,7 +319,7 @@ impl Core {
                 }
             }
         }
-        Ok(Core { bundle, sources: BTreeMap::new(), settings: Settings::default() })
+        Ok(Core { bundle, sources: BTreeMap::new(), sessions: BTreeMap::new(), settings: Settings::default() })
     }
 
     /// A host whose radio misses many advertisements can wait longer than a table says before a
@@ -318,6 +340,18 @@ impl Core {
     /// (`repeat_ms`) and its silence leads to `source_lost`. Nothing is sent to the device.
     pub fn use_source(&mut self, source_id: &str, now_ms: u64) -> Result<Vec<Message>, String> {
         let s = self.sources.get_mut(source_id).ok_or_else(|| format!("no source '{source_id}' has been heard"))?;
+        if let (Some(spec), Some(g)) = (&self.bundle.tables[s.table].session, &s.gatt) {
+            // the link is the app's own: it cannot be asked for here, also when it dropped while in use
+            let run = self.sessions.get_mut(&g.device_id).filter(|run| run.phase != Phase::Over);
+            let run = run.ok_or_else(|| format!("'{source_id}' is not connected: connect to it and offer the link (on_discovered)"))?;
+            if !s.in_use {
+                // it was left alone for a while: what it said last may be long over
+                run.forget_status(spec, now_ms);
+                run.released = false;
+                // a fresh start for the "lost" clock
+                s.last_ms = now_ms;
+            }
+        }
         let mut out = Vec::new();
         // The rider's choice is remembered: after being lost, the source is used again when heard.
         if !self.settings.remembered.iter().any(|r| r == source_id) {
@@ -327,7 +361,8 @@ impl Core {
             s.in_use = true;
             out.push(Message::SourceInUse { source_id: source_id.to_string(), auto: false });
             if let Some(g) = &mut s.gatt {
-                if !g.connected {
+                // a session's link is there, also when the device has not said yet what it is
+                if !g.connected && self.bundle.tables[s.table].session.is_none() {
                     g.asked_ms = Some(now_ms);
                     out.push(Message::Connect { source_id: source_id.to_string(), device_id: g.device_id.clone(), subscribe: subscriptions(&self.bundle.tables[s.table]), start: start_of(&self.bundle.tables[s.table]) });
                 }
@@ -351,15 +386,36 @@ impl Core {
             }
             s.in_use = false;
         }
+        for (device_id, run) in self.sessions.iter_mut() {
+            if format!("{}:{device_id}", self.bundle.tables[run.table].id) != source_id {
+                continue;
+            }
+            run.released = true;
+            // it has not said on this link what it is: there is nothing to pick again, so the link is not needed
+            if matches!(run.phase, Phase::Offered | Phase::Identify { .. }) {
+                run.phase = Phase::Over;
+                out.retain(|m| !matches!(m, Message::Disconnect { .. }));
+                out.push(Message::Disconnect { source_id: source_id.to_string(), device_id: device_id.clone() });
+            }
+        }
         self.settings.remembered.retain(|r| r != source_id);
         out
     }
 
     /// The host connected the device and subscribed, as a `connect` message asked.
     pub fn on_connected(&mut self, device_id: &str, _now_ms: u64) {
+        let session = self.sessions.get_mut(device_id);
+        let shared = session.is_some();
+        if let Some(run) = session {
+            run.connected();
+        }
         for s in self.sources.values_mut() {
+            if shared && !s.in_use {
+                continue; // nobody asked for this one on the session's link
+            }
             if let Some(g) = &mut s.gatt {
-                if g.device_id == device_id {
+                // a session's source is connected once the device has said what it is
+                if g.device_id == device_id && self.bundle.tables[s.table].session.is_none() {
                     if !g.connected {
                         // polls start right after connecting (the start frames are the host's, with Connect)
                         g.poll_index = 0;
@@ -371,9 +427,102 @@ impl Core {
         }
     }
 
+    /// The app connected to a device by itself and offers the open link, with what it found on it. When a session
+    /// table reads this device the answer is a `connect` with the one characteristic to subscribe to (say
+    /// `on_connected` when that is done); nothing when OFP has no use for it.
+    pub fn on_discovered(&mut self, device_id: &str, name: &str, found: &[DiscoveredCharacteristic], now_ms: u64) -> Vec<Message> {
+        // one session per link: also one that ended in "not this device" stays until the link drops
+        if self.sessions.get(device_id).map_or(self.sessions.len() >= MAX_SOURCES, |run| run.phase != Phase::Offered) {
+            return Vec::new();
+        }
+        let found: Vec<(String, String)> = found.iter().map(|c| (normalize_uuid(&c.service), normalize_uuid(&c.characteristic))).collect();
+        let named = Advertisement { device_id, name: Some(name), rssi: None, manufacturer_data: &[], services: &[], now_ms };
+        for (ti, table) in self.bundle.tables.iter().enumerate() {
+            let Some(spec) = &table.session else { continue };
+            if !table.matches.iter().any(|m| match_connectable(m, &named)) {
+                continue;
+            }
+            if spec.unless.iter().map(|u| normalize_uuid(u)).any(|u| found.iter().any(|(_, c)| *c == u)) {
+                continue;
+            }
+            let complete = |l: &SessionLink| {
+                let service = normalize_uuid(&l.service);
+                // the app reads this service its own way
+                let handled = self.settings.handled_services.iter().flatten().any(|h| normalize_uuid(h) == service);
+                let has = |chr: &str| found.iter().any(|(s, c)| *s == service && *c == normalize_uuid(chr));
+                !handled && has(&l.notify) && has(&l.write)
+            };
+            let Some(link) = spec.links.iter().position(complete) else { continue };
+            self.sessions.insert(device_id.to_string(), SessionRun::new(ti, link, name.trim(), spec));
+            let subscribe = vec![Subscription { service: display_uuid(&spec.links[link].service), characteristic: display_uuid(&spec.links[link].notify) }];
+            return vec![Message::Connect { source_id: format!("{}:{device_id}", table.id), device_id: device_id.to_string(), subscribe, start: Vec::new() }];
+        }
+        Vec::new()
+    }
+
+    /// The host finished a `write`. `ok` false: it failed, which counts as sent and not answered; a setup it was a
+    /// step of is done again from the start. The next write of a session comes only after this. A write to another
+    /// characteristic than the session's own is not about the session.
+    pub fn on_written(&mut self, device_id: &str, characteristic: &str, ok: bool, now_ms: u64) {
+        let Some(run) = self.sessions.get_mut(device_id) else { return };
+        let Some(spec) = &self.bundle.tables[run.table].session else { return };
+        if normalize_uuid(&spec.links[run.link].write) == normalize_uuid(characteristic) {
+            run.written(spec, ok, now_ms);
+        }
+    }
+
+    /// Not for apps: they offer a link with `on_discovered`, and the device then has to say itself what it is.
+    ///
+    /// For replays and tools that only listen. A recording holds what a device said, not what it was asked, so its link
+    /// is taken as already identified: when a session table reads a device of this name with these characteristics, its
+    /// source appears and is in use, and what comes in through `on_notification` is decoded. The session never writes
+    /// anything on this link, whatever `tick` is called with.
+    pub fn replay_link(&mut self, device_id: &str, name: &str, found: &[DiscoveredCharacteristic], now_ms: u64) -> Vec<Message> {
+        let mut out = Vec::new();
+        if self.on_discovered(device_id, name, found, now_ms).is_empty() {
+            return out;
+        }
+        if let Some(run) = self.sessions.get_mut(device_id) {
+            run.phase = Phase::Replay;
+        }
+        self.identified(device_id, now_ms, &mut out);
+        out
+    }
+
+    /// The device of this session is what its table is about: its source appears and comes into use.
+    fn identified(&mut self, device_id: &str, now_ms: u64, out: &mut Vec<Message>) {
+        let Some(run) = self.sessions.get(device_id) else { return };
+        let (ti, device_name, released) = (run.table, run.name.clone(), run.released);
+        let source_id = format!("{}:{device_id}", self.bundle.tables[ti].id);
+        // seen on an earlier link: said again
+        if let Some(s) = self.sources.get_mut(&source_id) {
+            s.in_use = false;
+            out.push(s.description.clone());
+        }
+        let named = Advertisement { device_id, name: Some(&device_name), rssi: None, manufacturer_data: &[], services: &[], now_ms };
+        self.connectable(&named, Some(ti), out);
+        let Some(s) = self.sources.get_mut(&source_id) else {
+            // no room for another source: the link is the app's again
+            if let Some(run) = self.sessions.get_mut(device_id) {
+                run.phase = Phase::Over;
+            }
+            out.push(Message::NotThisDevice { device_id: device_id.to_string(), answered: true });
+            return;
+        };
+        s.last_ms = now_ms;
+        if let Some(g) = &mut s.gatt {
+            g.connected = true;
+        }
+        if !s.in_use && !released {
+            s.in_use = true;
+            out.push(Message::SourceInUse { source_id, auto: false });
+        }
+    }
+
     /// The connection to the device ended (or could not be made). Its sources read zero at once.
     pub fn on_disconnected(&mut self, device_id: &str, now_ms: u64) -> Vec<Message> {
         let mut out = Vec::new();
+        self.sessions.remove(device_id);
         for (id, s) in self.sources.iter_mut() {
             let Some(g) = &mut s.gatt else { continue };
             if g.device_id != device_id {
@@ -396,17 +545,46 @@ impl Core {
 
     /// One notification from a characteristic the core asked the host to subscribe to.
     pub fn on_notification(&mut self, device_id: &str, characteristic: &str, data: &[u8], now_ms: u64) -> Vec<Message> {
-        let mut out = Vec::new();
         let chr = normalize_uuid(characteristic);
+        let mut out = self.session_heard(device_id, &chr, data, now_ms);
+        out.extend(self.read_packet(device_id, Some(&chr), data, now_ms));
+        out
+    }
+
+    /// The same for a device in a session: its bytes are first put together into whole frames.
+    fn session_heard(&mut self, device_id: &str, chr: &str, data: &[u8], now_ms: u64) -> Vec<Message> {
+        let mut out = Vec::new();
+        let Some(run) = self.sessions.get_mut(device_id) else { return out };
+        let table = &self.bundle.tables[run.table];
+        let Some(spec) = &table.session else { return out };
+        if normalize_uuid(&spec.links[run.link].notify) != chr {
+            return out;
+        }
+        let source_id = format!("{}:{device_id}", table.id);
+        for heard in run.receive(spec, data, now_ms) {
+            match heard {
+                Heard::OtherDevice => not_this_device(&mut self.sources, &source_id, device_id, true, &mut out),
+                Heard::Identified => self.identified(device_id, now_ms, &mut out),
+                Heard::Frame(frame) => out.extend(self.read_packet(device_id, None, &frame, now_ms)),
+            }
+        }
+        out
+    }
+
+    /// The values in one packet, for every source of this device that reads it. `chr` is the characteristic it
+    /// came from; `None` for a whole frame of a session.
+    fn read_packet(&mut self, device_id: &str, chr: Option<&str>, data: &[u8], now_ms: u64) -> Vec<Message> {
+        let mut out = Vec::new();
         for (id, s) in self.sources.iter_mut() {
             let Some(g) = &mut s.gatt else { continue };
             if g.device_id != device_id {
                 continue;
             }
             let table = &self.bundle.tables[s.table];
-            let Some(spec) = &table.notify else { continue };
-            if normalize_uuid(&spec.characteristic) != chr || data.len() < spec.min_length {
-                continue;
+            match (chr, &table.notify) {
+                (Some(chr), Some(spec)) if normalize_uuid(&spec.characteristic) == chr && data.len() >= spec.min_length => {}
+                (None, _) if table.session.is_some() && g.connected => {}
+                _ => continue,
             }
             g.connected = true; // data is the proof
             if let Some(cond) = &table.only_when {
@@ -448,14 +626,15 @@ impl Core {
     pub fn on_advertisement(&mut self, adv: &Advertisement) -> Vec<Message> {
         let mut out = Vec::new();
         self.broadcast(adv, &mut out);
-        self.connectable(adv, &mut out);
+        self.connectable(adv, None, &mut out);
         out
     }
 
-    /// Devices that are connected to: the advertisement only says the device is there.
-    fn connectable(&mut self, adv: &Advertisement, out: &mut Vec<Message>) {
+    /// Devices that are connected to: the advertisement only says the device is there. `session` is the table of a
+    /// device that is on an open link and has just said what it is.
+    fn connectable(&mut self, adv: &Advertisement, session: Option<usize>, out: &mut Vec<Message>) {
         for (ti, table) in self.bundle.tables.iter().enumerate() {
-            if table.reader != "notify" || !table.matches.iter().any(|m| match_connectable(m, adv)) {
+            if session.map_or(table.reader != "notify" || !table.matches.iter().any(|m| match_connectable(m, adv)), |i| i != ti) {
                 continue;
             }
             // the app reads this service its own way
@@ -508,7 +687,7 @@ impl Core {
                 out.push(Message::SourceInUse { source_id: source_id.clone(), auto: true });
             }
             let Some(g) = &mut s.gatt else { continue };
-            if s.in_use && !g.connected && g.asked_ms.is_none_or(|t| adv.now_ms.saturating_sub(t) >= CONNECT_RETRY_MS) {
+            if session.is_none() && s.in_use && !g.connected && g.asked_ms.is_none_or(|t| adv.now_ms.saturating_sub(t) >= CONNECT_RETRY_MS) {
                 g.asked_ms = Some(adv.now_ms);
                 out.push(Message::Connect { source_id: source_id.clone(), device_id: g.device_id.clone(), subscribe: subscriptions(table), start: start_of(table) });
             }
@@ -598,6 +777,9 @@ impl Core {
 
     /// Call about once a second. Silent sources read zero (`source_stale`); sources in use have
     /// their standing values repeated (`repeat_ms`) and are given up after `lost_after_ms`.
+    ///
+    /// While a session is open, call it about every 100 ms: everything a session writes goes out from here, one
+    /// frame at a time, so its polls and replies are as late as the tick is.
     pub fn tick(&mut self, now_ms: u64) -> Vec<Message> {
         let mut out = Vec::new();
         let settings = &self.settings;
@@ -634,13 +816,49 @@ impl Core {
                 if settings.lost_after_ms > 0 && silent_for >= settings.lost_after_ms {
                     s.in_use = false;
                     out.push(Message::SourceLost { source_id: id.clone() });
+                    // a session ends with it, so the app can open the link and offer it again. A new link that is
+                    // still being identified is left to finish that.
+                    if let (Some(_), Some(g)) = (&table.session, s.gatt.as_mut().filter(|g| g.connected)) {
+                        g.connected = false;
+                        self.sessions.remove(&g.device_id);
+                        out.push(Message::Disconnect { source_id: id.clone(), device_id: g.device_id.clone() });
+                    }
                 }
             } else if settings.repeat_ms > 0 && now_ms.saturating_sub(s.emitted_ms) >= settings.repeat_ms && !s.values.is_empty() {
                 s.emitted_ms = now_ms;
                 out.push(Message::Values { source_id: id.clone(), t: now_ms, fields: s.values.clone(), out_of_range: Vec::new(), stale: false, repeat: true, rssi: s.rssi });
             }
         }
+        for (device_id, run) in self.sessions.iter_mut() {
+            let table = &self.bundle.tables[run.table];
+            let Some(spec) = &table.session else { continue };
+            let source_id = format!("{}:{device_id}", table.id);
+            if run.released && !self.sources.get(&source_id).is_some_and(|s| s.in_use) {
+                continue;
+            }
+            match run.next(spec, now_ms) {
+                Next::Nothing => {}
+                Next::NoAnswer => not_this_device(&mut self.sources, &source_id, device_id, false, &mut out),
+                Next::Send(frame) => {
+                    let link = &spec.links[run.link];
+                    out.push(Message::Write {
+                        source_id,
+                        device_id: device_id.clone(),
+                        write: Write { service: display_uuid(&link.service), characteristic: display_uuid(&link.write), data: hex(frame), with_response: link.with_response },
+                    });
+                }
+            }
+        }
         out
+    }
+}
+
+/// A session's device is not what its table is about. A source it had on an earlier link is not in use any more.
+fn not_this_device(sources: &mut BTreeMap<String, Source>, source_id: &str, device_id: &str, answered: bool, out: &mut Vec<Message>) {
+    out.push(Message::NotThisDevice { device_id: device_id.to_string(), answered });
+    if let Some(s) = sources.get_mut(source_id).filter(|s| s.in_use) {
+        s.in_use = false;
+        out.push(Message::SourceLost { source_id: source_id.to_string() });
     }
 }
 
@@ -989,6 +1207,7 @@ mod tests {
                 layout: None,
             start: None,
             poll: None,
+                session: None,
                 fields: vec![
                     TableField { field: "power".into(), value: Expr::U16le(2), only_when: None, rate: None },
                     TableField { field: "energy".into(), value: Expr::U8(1), only_when: None, rate: None },
@@ -1092,6 +1311,7 @@ mod tests {
                 Message::Connect { .. } => "connect",
                 Message::Disconnect { .. } => "disconnect",
                 Message::Write { .. } => "write",
+                Message::NotThisDevice { .. } => "not_this_device",
             })
             .collect()
     }
@@ -1169,6 +1389,7 @@ mod tests {
             layout: None,
             start: None,
             poll: None,
+            session: None,
             fields: vec![TableField { field: "temp".into(), value: Expr::Bin(BinOp::Div, Box::new(Expr::I16le(1)), Box::new(Expr::Num(100.0))), only_when: None, rate: None }],
         });
         b

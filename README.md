@@ -249,7 +249,7 @@ Three things to know before you count the lines:
   future field works too.
 - **"Every device" means every device a table can describe.** Today: devices that send their
   numbers in their Bluetooth broadcast. Devices you connect to that simply notify come next.
-  Devices that need a handshake, encryption or real code are not tables.
+  Devices that need an answer worked out from what they send, encryption or real code are not tables.
 
 For a JavaScript app the four hooks are a small package, [`packages/ofp-js`](packages/ofp-js), and
 there are two worked examples of a real integration in [`docs/integrating.md`](docs/integrating.md):

@@ -1,0 +1,77 @@
+# The status frames marked "real" were sent by JTX treadmills (public logs, see the table's provenance).
+# The others are made from them, to check a rule the logs do not show.
+- name: real, idle
+  device_name: iConsole+0320
+  notification: "f0b201d3 01010101010101010101010101 02 85"
+  expect:
+    source_id: "iconsole-treadmill:vector"
+    fields: { speed: 0, incline: 0 }
+    absent: [heart_rate]
+
+- name: real, counting down after Start
+  device_name: iConsole+0320
+  notification: "f0b201d3 01010101010101010101010302 02 88"
+  expect:
+    source_id: "iconsole-treadmill:vector"
+    fields: { speed: 0, incline: 0 }
+    absent: [heart_rate]
+
+- name: real, 12.0 km/h at 12 %
+  device_name: iConsole+0320
+  notification: "f0b201d3 06010101010101010215 0d0304 03 b1"
+  expect:
+    source_id: "iconsole-treadmill:vector"
+    fields: { speed: 12, incline: 12 }
+    absent: [heart_rate]
+
+- name: real, 12.0 km/h at 12 % with heart rate 77
+  device_name: iConsole+0320
+  notification: "f0b201d3 1201010201040 14e0215 0d0304 03 0e"
+  expect:
+    source_id: "iconsole-treadmill:vector"
+    fields: { speed: 12, incline: 12, heart_rate: 77 }
+
+- name: real, ended, with the speed field still at 1.0 km/h
+  device_name: iConsole+0320
+  notification: "f0b201d3 0801010101010101010b 010201 02 97"
+  expect:
+    source_id: "iconsole-treadmill:vector"
+    fields: { speed: 0, incline: 0 }
+    absent: [heart_rate]
+
+- name: real, ended, with speed 0
+  device_name: iConsole+0320
+  notification: "f0b201d3 01010101010101010101 010204 02 89"
+  expect:
+    source_id: "iconsole-treadmill:vector"
+    fields: { speed: 0, incline: 0 }
+    absent: [heart_rate]
+
+- name: made, slowing down (state 1, warm-up 3) still shows its speed
+  device_name: iConsole+0320
+  notification: "f0b201d3 0601010101010101010b 010204 02 98"
+  expect:
+    source_id: "iconsole-treadmill:vector"
+    fields: { speed: 1, incline: 0 }
+
+- name: made, paused is speed 0
+  device_name: iConsole+0320
+  notification: "f0b201d3 06010101010101010215 0d0404 03 b2"
+  expect:
+    source_id: "iconsole-treadmill:vector"
+    fields: { speed: 0, incline: 12 }
+
+- name: made, a 0 where every value is sent + 1 is not read
+  device_name: iConsole+0320
+  notification: "f0b201d3 06010101010101010215 000304 03 a4"
+  expect: none
+
+- name: made, a wrong checksum
+  device_name: iConsole+0320
+  notification: "f0b201d3 06010101010101010215 0d0304 03 b2"
+  expect: none
+
+- name: real, the answer to the unlock is not a status
+  device_name: iConsole+0320
+  notification: "f0bf01d3 02 85"
+  expect: none

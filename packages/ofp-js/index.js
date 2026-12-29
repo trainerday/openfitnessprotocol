@@ -195,6 +195,7 @@ export class Ofp {
     this.failed = false;
     this.described = new Map();   // source id → its description
     this.inUse = new Set();
+    this.offered = new Set();     // device ids whose open link OFP took (see `offer`)
     this.remembered = new Set(o.remembered || []);
     this.heard = new Map();       // source id → how well the radio hears it
     this.reofferMs = o.reofferMs || 0;
@@ -226,9 +227,12 @@ export class Ofp {
     }
   }
 
-  /** Polls are due as often as every 200 ms: a device that is polled needs tick() that often. */
+  /**
+   * How often tick() has to be called. Polls are due as often as every 200 ms; a device on an offered link is
+   * talked to from tick() alone, and each of its steps waits for the next one.
+   */
   get tickNeedMs() {
-    return 200;
+    return this.offered.size > 0 ? 100 : 200;
   }
 
   _deliver(messages) {
@@ -244,7 +248,13 @@ export class Ofp {
         case 'write':
           this.on.write && this.on.write({ id: m.source_id, deviceId: m.device_id, ...toWrite(m.write) });
           break;
+        // On an offered link the device said it is something else, or nothing: the link is the app's again.
+        case 'not_this_device':
+          this.offered.delete(m.device_id);
+          this.on.notThisDevice && this.on.notThisDevice({ deviceId: m.device_id, answered: !!m.answered });
+          break;
         case 'disconnect':
+          this.offered.delete(m.device_id);
           this.on.disconnect && this.on.disconnect({ id: m.source_id, deviceId: m.device_id });
           break;
         case 'source_appeared': {
@@ -317,6 +327,29 @@ export class Ofp {
     }));
   }
 
+  /**
+   * The app connected to a device by itself, found nothing there it reads, and offers the open link. True when a
+   * table may know it: `on.connect` then says what to subscribe to (do not connect again), and after `connected`
+   * OFP asks the device what it is. `on.device` follows when it is the one, `on.notThisDevice` when it is not.
+   * Needs tick() every `tickNeedMs`, and `written` after every `on.write`: there is one write at a time.
+   * @param {{deviceId: string, name?: string|null, characteristics: Array<{service: string, characteristic: string}>}} link
+   */
+  offer(link) {
+    let taken = false;
+    this._guard(() => {
+      const messages = this.core.call({ op: 'discovered', device_id: link.deviceId, name: link.name || null, characteristics: link.characteristics.map((c) => ({ service: c.service, characteristic: c.characteristic })), now_ms: Math.round(this.now()) });
+      taken = messages.some((m) => m.type === 'connect');
+      if (taken) this.offered.add(link.deviceId);
+      return messages;
+    });
+    return taken && !this.failed;
+  }
+
+  /** A write that `on.write` asked for is finished; `ok` false when it failed. For offered links. */
+  written(deviceId, characteristic, ok) {
+    this._guard(() => this.core.call({ op: 'written', device_id: deviceId, characteristic, ok: !!ok, now_ms: Math.round(this.now()) }));
+  }
+
   /** The app connected the device and subscribed, as `on.connect` asked. */
   connected(deviceId) {
     this._guard(() => this.core.call({ op: 'connected', device_id: deviceId, now_ms: Math.round(this.now()) }));
@@ -324,6 +357,7 @@ export class Ofp {
 
   /** The connection ended, or could not be made. The device's values read zero at once. */
   disconnected(deviceId) {
+    this.offered.delete(deviceId);
     this._guard(() => this.core.call({ op: 'disconnected', device_id: deviceId, now_ms: Math.round(this.now()) }));
   }
 

@@ -3,7 +3,7 @@
 use crate::registry::{self, Lock, Registry};
 use crate::replay::{replay, values_of, Decoded};
 use ofp_capture::{unhex, Line};
-use ofp_core::{Advertisement, Message, Tier};
+use ofp_core::{Advertisement, DiscoveredCharacteristic, Message, Tier};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -37,7 +37,7 @@ struct Vector {
     #[serde(default)]
     manufacturer_data: String,
     /// One notification from the table's characteristic (notify tables): the device is announced,
-    /// used and connected first, as an app does.
+    /// used and connected first, as an app does. For a session table: one whole frame, on its first link.
     #[serde(default)]
     notification: Option<String>,
     expect: Expect,
@@ -84,18 +84,30 @@ fn check_vectors(reg: &Registry, table: &str, path: &Path, errors: &mut Vec<Stri
         let messages = match &v.notification {
             None => core.on_advertisement(&Advertisement { device_id: "vector", name: v.device_name.as_deref(), rssi: None, manufacturer_data: &data, services: &[], now_ms: 0 }),
             Some(_) => {
-                let Some(spec) = reg.bundle.tables.iter().find(|t| t.id == table).and_then(|t| t.notify.clone()) else {
-                    errors.push(format!("{at}: a notification vector needs a notify table"));
+                let t = reg.bundle.tables.iter().find(|t| t.id == table);
+                let characteristic = if let Some(link) = t.and_then(|t| t.session.as_ref()).and_then(|s| s.links.first()) {
+                    let found = [&link.notify, &link.write].map(|c| DiscoveredCharacteristic { service: link.service.clone(), characteristic: c.clone() });
+                    core.replay_link("vector", v.device_name.as_deref().unwrap_or_default(), &found, 0);
+                    // also for `expect: none`: a vector that never reached the table proves nothing
+                    if !core.is_in_use(&format!("{table}:vector")) {
+                        errors.push(format!("{at}: table {table} does not take a device named '{}'", v.device_name.as_deref().unwrap_or_default()));
+                        continue;
+                    }
+                    &link.notify
+                } else if let Some(spec) = t.and_then(|t| t.notify.as_ref()) {
+                    let services = vec![spec.service.clone()];
+                    core.on_advertisement(&Advertisement { device_id: "vector", name: v.device_name.as_deref(), rssi: None, manufacturer_data: &[], services: &services, now_ms: 0 });
+                    if let Err(e) = core.use_source(&format!("{table}:vector"), 0) {
+                        errors.push(format!("{at}: {e}"));
+                        continue;
+                    }
+                    core.on_connected("vector", 0);
+                    &spec.characteristic
+                } else {
+                    errors.push(format!("{at}: a notification vector needs a notify or session table"));
                     continue;
                 };
-                let services = vec![spec.service.clone()];
-                core.on_advertisement(&Advertisement { device_id: "vector", name: v.device_name.as_deref(), rssi: None, manufacturer_data: &[], services: &services, now_ms: 0 });
-                if let Err(e) = core.use_source(&format!("{table}:vector"), 0) {
-                    errors.push(format!("{at}: {e}"));
-                    continue;
-                }
-                core.on_connected("vector", 0);
-                core.on_notification("vector", &spec.characteristic, &data, 1000)
+                core.on_notification("vector", characteristic, &data, 1000)
             }
         };
         let values = messages.iter().find_map(|m| match m {

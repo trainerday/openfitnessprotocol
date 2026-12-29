@@ -5,7 +5,7 @@ use ofp_capture::{header, hex, parse_note, unhex, write_line, DeviceInfo, GattSe
 use ofp_core::{Advertisement, Core, Message};
 use ofp_registry::check::{self, check_lines};
 use ofp_registry::registry::{self, Registry};
-use ofp_registry::replay::values_of;
+use ofp_registry::replay::{characteristics_of, values_of};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1130,18 +1130,18 @@ fn write_of(w: &ofp_core::Write) -> (String, Vec<u8>, bool) {
 /// A connected session: tell the live core the device is there (its name and services), use every
 /// table that knows it, and say it is connected. From then on its notifications are decoded.
 fn prime_connected(s: &mut Session, out: &mut Vec<Value>) {
-    let (name, services) = match s.lines.first() {
+    let (name, services, found) = match s.lines.first() {
         Some(Line::Header { device, gatt, .. }) => {
             let mut services = device.services.clone();
             services.extend(gatt.iter().map(|g| g.uuid.clone()));
-            (device.name.clone(), services)
+            (device.name.clone(), services, characteristics_of(gatt))
         }
-        _ => (None, Vec::new()),
+        _ => (None, Vec::new(), Vec::new()),
     };
     let t = s.now();
     let mut s_writes = Vec::new();
     let Some(core) = &mut s.live_core else { return };
-    let appeared = core.on_advertisement(&Advertisement { device_id: LIVE_DEVICE, name: name.as_deref(), rssi: None, manufacturer_data: &[], services: &services, now_ms: t });
+    let mut appeared = core.on_advertisement(&Advertisement { device_id: LIVE_DEVICE, name: name.as_deref(), rssi: None, manufacturer_data: &[], services: &services, now_ms: t });
     for m in &appeared {
         if let Message::SourceAppeared { source_id, connectable: true, .. } = m {
             // a table that must start the device's data: its fixed start frames, for the radio to write
@@ -1154,6 +1154,8 @@ fn prime_connected(s: &mut Session, out: &mut Vec<Value>) {
         }
         }
     }
+    // a session table is only listened with here: the Studio does not talk to the device for it
+    appeared.extend(core.replay_link(LIVE_DEVICE, name.as_deref().unwrap_or_default(), &found, t));
     core.on_connected(LIVE_DEVICE, t);
     s.pending_writes.extend(s_writes);
     live_messages(s, appeared, out);
@@ -1474,6 +1476,29 @@ mod tests {
         assert_eq!(s.state_json()["session"]["live"]["values"]["power"], 187.0);
         s.record_stop().unwrap();
         assert!(s.poll_tick().is_empty(), "stopped: no more polls");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_session_draft_is_shown_live_and_checked_against_the_recording_without_a_write() {
+        use ofp_capture::{GattCharacteristic, GattService};
+        let (s, dir, _) = studio("session", true);
+        let yaml = "id: test-console\nname: Test console\nreader: session\nversion: 1\nstatus: draft\nprovenance: test\nverified_on: [test]\nmatch:\n  - name_prefix: SESSIONTEST\nstale_after_ms: 5000\nsession:\n  links:\n    - { service: fff0, notify: fff1, write: fff2 }\n  framing: { start: 0xf0, lengths: { 0xb0: 4, 0xb2: 4 }, checksum: sum8 }\n  identify: { send: \"f0 a0\", expect: \"f0 b0 01 a1\", tries: 3, wait_ms: 1000 }\n  status: { when: \"u8[1] == 0xb2\", poll: \"f0 a2\", every_ms: 500 }\n  setup:\n    steps: []\n    again_when: u8[1] == 0xbf\n    again_after_ms: 1000\n    silent_polls: 6\n    retry_ms: 2000\n    tries: 3\nfields:\n  power: u8[2]\n";
+        s.on_adv(AdvIn { device_id: "dev-s".into(), name: Some("SESSIONTEST 7".into()), rssi: Some(-50), ..Default::default() });
+        s.open_device("dev-s").unwrap();
+        s.record_start(Some(true)).unwrap();
+        let chr = |u: &str| GattCharacteristic { uuid: u.into(), properties: vec!["notify".into(), "write".into()] };
+        assert!(s.on_connected("dev-s", vec![GattService { uuid: "fff0".into(), characteristics: vec![chr("fff1"), chr("fff2")] }], vec![], vec!["fff1".into()]));
+        s.on_notify("fff1", &[0xf0, 0xb2, 100, 0x06]);
+        // the draft is written while it runs
+        let checked = s.check_table(yaml).unwrap();
+        assert_eq!(checked["ok"], true, "{checked}");
+        assert_eq!(checked["series"]["power"][0][1], 100.0);
+        s.on_notify("fff1", &[0xf0, 0xb2]);
+        s.on_notify("fff1", &[120, 0x1a]);
+        assert_eq!(s.state_json()["session"]["live"]["values"]["power"], 120.0);
+        assert!(s.poll_tick().is_empty());
+        s.record_stop().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
