@@ -9,6 +9,8 @@ fixes are folded into a last "Bug fixes and improvements". Notes for the next re
 
 ## 0.3.0 (2026-12-29)
 
+- iConsole+ treadmills without FTMS (JTX and others): speed, incline and heart rate, waiting for owners to test
+  them. Reading only.
 - For table writers: sessions, for consoles that must be greeted, wait for an answer or lock themselves after a
   workout. A table still sends only fixed bytes; when may now depend on what the device last said.
 - For app makers: offer OFP a device your app connected and cannot read (`offer`, `written`, `on.notThisDevice`).

@@ -28,6 +28,7 @@ treadmill's speed: your app keeps doing that the way it does now. Control may co
 | Keiser M3i indoor bike | power, cadence, heart rate, gear, energy, distance, time | a recording from a real bike |
 | CORE body temperature sensor (broadcast and connected) | core and skin temperature, heart rate, heat strain | the maker's specification and test vectors; waiting for a rider's recording |
 | Tymewear VitalPro breathing sensor | breathing rate, tidal volume, ventilation | open readers' findings and test vectors; waiting for a rider's recording |
+| iConsole+ treadmills without FTMS (JTX and others) | speed, incline, heart rate | messages from real consoles in public logs, and a test board; waiting for a rider's recording |
 
 🔄 **Standard sensors, being verified** (the tables are written from the Bluetooth standards and read in OFP
 Studio; each goes into the package once a recording from a real device is in):
